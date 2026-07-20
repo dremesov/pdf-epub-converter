@@ -47,6 +47,126 @@ def _normalize_html_tags(markdown: str) -> str:
     return _OPEN_TAG_RE.sub(_fix, markdown)
 
 
+# ── Dialog dash normalization ─────────────────────────────────────────────
+# marker-pdf converts typographic em-dashes (—) to hyphens (-) in dialog
+# lines.  Markdown treats "- " at line start as an unordered-list item,
+# making prose dialog render as <ul><li> in the EPUB.
+#
+# Heuristic (segment-level):
+#   1. Group consecutive "- " lines separated by blank lines.
+#   2. If any line has an anti-pattern (bold, bullet char, digit list) →
+#      skip the whole segment (it's a real list).
+#   3. Score each remaining line for dialog signals and convert the segment
+#      if the mean score per line ≥ threshold (0.3 Cyrillic, 0.5 Latin).
+
+_DIALOG_ANTI_RE = re.compile(r"^(?:\*{1,2}|•|\d[\.\)])")
+
+# Dialog verbs (English + Russian) – matched as whole words at line end.
+_DIALOG_VERBS = re.compile(
+    r"\b("
+    r"said|says|ask(?:ed)?|replied|exclaimed|answered|"
+    r"whisper(?:ed)?|mutter(?:ed)?|shout(?:ed)?|"
+    r"сказа(?:л|ла|ли)?|ответи(?:л|ла|ли)?|"
+    r"воскликну(?:л|ла|ли)?|спроси(?:л|ла|ли)?|"
+    r"произн(?:ёс|ес|есла|если|есло)?|"
+    r"продолжа(?:л|ла|ли)?|закрича(?:л|ла|ли)?|"
+    r"прибави(?:л|ла|ли)?|возрази(?:л|ла|ли)?|"
+    r"молви(?:л|ла|ли)?|шепну(?:л|ла|ли)?|"
+    r"вскрича(?:л|ла|ли)?|бормота(?:л|ла|ли)?|"
+    r"крикну(?:л|ла|ли)?|повтори(?:л|ла|ли)?|"
+    r"добави(?:л|ла|ли)?|подтверди(?:л|ла|ли)?"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _is_dialog_strong(line: str) -> bool:
+    """Strong dialog signals (score 2 each)."""
+    content = line[2:].strip()
+    # H1: inline closing dash  e.g. "- Great! - said he."
+    if re.search(r"\s-\s", line[3:]):
+        return True
+    # H2: ends with ? or !
+    if content and content[-1] in "?!":
+        return True
+    # H3: ? or ! in the last half of content (late exclamation/question)
+    half = len(content) // 2
+    rest = content[half:]
+    if "?" in rest or "!" in rest:
+        return True
+    return False
+
+
+def _is_dialog_weak(line: str) -> bool:
+    """Weak dialog signals (score 1 each)."""
+    content = line[2:].strip()
+    # H4: dialog verb in last 60 characters
+    tail = content[-60:] if len(content) > 60 else content
+    if _DIALOG_VERBS.search(tail):
+        return True
+    # H5: ends with exclamation, question, closing quote (not plain period)
+    if content and content[-1] in '!?"»':
+        return True
+    return False
+
+
+def _has_cyrillic(line: str) -> bool:
+    return bool(re.search(r"[а-яА-Я]", line[2:]))
+
+
+def _normalize_dialog_dashes(markdown: str) -> str:
+    """Replace leading ``- `` with ``— `` in prose dialog segments.
+
+    Operates on whole segments of consecutive ``- `` lines to keep
+    formatting consistent within a conversation.
+    """
+    lines = markdown.split("\n")
+    result: list[str] = []
+
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if not line.startswith("- ") or len(line) <= 3:
+            result.append(line)
+            i += 1
+            continue
+
+        # Collect a segment of consecutive dash-lines
+        seg_start = i
+        while i < len(lines) and i < len(lines) and lines[i].startswith("- ") and len(lines[i]) > 3:
+            i += 1
+        seg_end = i
+        segment = lines[seg_start:seg_end]
+
+        # Anti-pattern check: any line looks like a real list
+        if any(_DIALOG_ANTI_RE.match(line[2:].lstrip()) for line in segment):
+            result.extend(segment)
+            continue
+
+        # Score every line in the segment
+        scores: list[int] = []
+        for line in segment:
+            s = 0
+            if _is_dialog_strong(line):
+                s += 2
+            if _is_dialog_weak(line):
+                s += 1
+            scores.append(s)
+
+        avg = sum(scores) / len(scores) if scores else 0.0
+        some_cyr = any(_has_cyrillic(line) for line in segment)
+        threshold = 0.3 if some_cyr else 0.5
+
+        if avg >= threshold:
+            if result and result[-1] != "":
+                result.append("")
+            result.extend("— " + line[2:] for line in segment)
+        else:
+            result.extend(segment)
+
+    return "\n".join(result)
+
+
 def normalize(
     extraction: ExtractionResult,
     workdir: Path,
@@ -67,6 +187,9 @@ def normalize(
 
     # Normalize HTML self-closing tags for XHTML compliance (EPUB)
     markdown = _normalize_html_tags(markdown)
+
+    # Convert prose dialog dashes (—) from list items to em-dashes
+    markdown = _normalize_dialog_dashes(markdown)
 
     # Resolve cover-image to actual saved path (after collision-aware save_images)
     if extraction.book_metadata.cover_image and path_map:
@@ -91,7 +214,6 @@ def normalize(
     # For simplicity, all footnotes go to the last chapter or the chapter
     # where they're referenced. We assign to each chapter based on which
     # [^id] references appear in that chapter's content.
-    from pdf_epub_converter.normalize.footnotes import render_footnote_definitions
     import re
 
     for chapter in chapters:
