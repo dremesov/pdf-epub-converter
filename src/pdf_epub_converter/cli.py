@@ -59,6 +59,7 @@ def build_parser() -> argparse.ArgumentParser:
     convert_parser.add_argument("--meta", action="append", default=[], help="Metadata override: --meta title=... --meta author=...")
     convert_parser.add_argument("--keep-md", type=Path, default=None, help="Keep intermediate markdown in this dir")
     convert_parser.add_argument("--workdir", type=Path, default=None, help="Working directory")
+    convert_parser.add_argument("--resume", action="store_true", help="Resume from cached extraction/normalization in workdir")
     convert_parser.add_argument("--workers", type=int, default=1, help="Number of marker workers")
     convert_parser.add_argument(
         "--device",
@@ -82,6 +83,7 @@ def build_parser() -> argparse.ArgumentParser:
     batch_parser.add_argument("--meta", action="append", default=[])
     batch_parser.add_argument("--keep-md", type=Path, default=None)
     batch_parser.add_argument("--workdir", type=Path, default=None)
+    batch_parser.add_argument("--resume", action="store_true", help="Resume from cached extraction/normalization in workdir")
     batch_parser.add_argument("--workers", type=int, default=1)
     batch_parser.add_argument(
         "--device",
@@ -135,6 +137,7 @@ def main(argv: list[str] | None = None) -> int:
             meta_overrides=_parse_meta(args.meta),
             keep_md=args.keep_md,
             workdir=args.workdir,
+            resume=args.resume,
         )
         try:
             from pdf_epub_converter.device import get_device_info
@@ -165,6 +168,7 @@ def main(argv: list[str] | None = None) -> int:
             meta_overrides=_parse_meta(args.meta),
             keep_md=args.keep_md,
             workdir=args.workdir,
+            resume=args.resume,
         )
         results = run_batch(args.input_dir, args.output_dir, config_template)
         print(f"\n✓ Converted {len(results)} files to {args.output_dir}")

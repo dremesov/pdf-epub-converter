@@ -30,6 +30,9 @@ class ConversionConfig:
     # Metadata overrides
     meta_overrides: dict[str, str] = field(default_factory=dict)
 
+    # Resume / caching
+    resume: bool = False
+
     # Debugging
     keep_md: Path | None = None
     workdir: Path | None = None

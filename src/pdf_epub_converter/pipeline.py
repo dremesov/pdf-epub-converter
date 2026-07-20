@@ -2,15 +2,58 @@
 from __future__ import annotations
 
 import logging
+import pickle
 import tempfile
 from pathlib import Path
 
 from pdf_epub_converter.compile.pandoc_compiler import compile_epub
 from pdf_epub_converter.config import ConversionConfig
-from pdf_epub_converter.extract.marker_extractor import MarkerExtractor
+from pdf_epub_converter.extract.marker_extractor import (
+    ExtractionResult,
+    MarkerExtractor,
+)
 from pdf_epub_converter.normalize.pipeline import normalize
 
 logger = logging.getLogger(__name__)
+
+_RESUME_DIR = ".resume"
+_EXTRACTION_CACHE = "extraction.pkl"
+
+
+def _cached_extraction_path(workdir: Path) -> Path:
+    return workdir / _RESUME_DIR / _EXTRACTION_CACHE
+
+
+def _load_cached_extraction(workdir: Path) -> ExtractionResult | None:
+    path = _cached_extraction_path(workdir)
+    if path.exists():
+        logger.info("Loading cached extraction result from %s", path)
+        with open(path, "rb") as f:
+            return pickle.load(f)
+    return None
+
+
+def _save_cached_extraction(workdir: Path, extraction: ExtractionResult) -> None:
+    path = _cached_extraction_path(workdir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "wb") as f:
+        pickle.dump(extraction, f)
+    logger.info("Cached extraction result to %s", path)
+
+
+def _normalization_done(workdir: Path) -> bool:
+    chapters_dir = workdir / "chapters"
+    return chapters_dir.is_dir() and any(chapters_dir.iterdir())
+
+
+def _get_chapter_paths(workdir: Path) -> list[Path] | None:
+    chapters_dir = workdir / "chapters"
+    if not chapters_dir.is_dir():
+        return None
+    paths = sorted(chapters_dir.iterdir())
+    if not paths:
+        return None
+    return paths
 
 
 def run_conversion(
@@ -26,15 +69,13 @@ def run_conversion(
     Returns:
         Path to the generated EPUB file.
     """
-    extractor = extractor or MarkerExtractor(device=config.device)
-
     # Validate input
     if not config.input_path.exists():
         raise FileNotFoundError(f"Input PDF not found: {config.input_path}")
 
     # Set up working directory
     if config.workdir:
-        workdir = config.workdir
+        workdir = config.workdir.resolve()
         workdir.mkdir(parents=True, exist_ok=True)
         cleanup = False
     else:
@@ -42,20 +83,39 @@ def run_conversion(
         cleanup = True
 
     try:
-        # Stage 1: Extract
-        logger.info("=== Stage 1: Extraction ===")
-        extraction = extractor.extract(config.input_path, config)
+        # Stage 1: Extract (skip if cached and --resume)
+        extraction: ExtractionResult | None = None
+        if config.resume:
+            extraction = _load_cached_extraction(workdir)
+            if extraction is not None:
+                logger.info("=== Stage 1: Extraction (cached, skipping) ===")
 
-        # Stage 2: Normalize
-        logger.info("=== Stage 2: Normalization ===")
-        bibliography_mode = config.bibliography is not None
-        chapter_paths, result = normalize(
-            extraction,
-            workdir=workdir,
-            split_level=config.split_level,
-            bibliography_mode=bibliography_mode,
-            keep_md=config.keep_md,
-        )
+        if extraction is None:
+            extractor = extractor or MarkerExtractor(device=config.device)
+            logger.info("=== Stage 1: Extraction ===")
+            extraction = extractor.extract(config.input_path, config)
+            if config.workdir:
+                _save_cached_extraction(workdir, extraction)
+
+        # Stage 2: Normalize (skip if chapters already exist and --resume)
+        chapter_paths: list[Path] | None = None
+        if config.resume:
+            chapter_paths = _get_chapter_paths(workdir)
+            if chapter_paths is not None:
+                logger.info(
+                    "=== Stage 2: Normalization (cached, skipping) ==="
+                )
+
+        if chapter_paths is None:
+            logger.info("=== Stage 2: Normalization ===")
+            bibliography_mode = config.bibliography is not None
+            chapter_paths, _ = normalize(
+                extraction,
+                workdir=workdir,
+                split_level=config.split_level,
+                bibliography_mode=bibliography_mode,
+                keep_md=config.keep_md,
+            )
 
         # Stage 3: Compile
         logger.info("=== Stage 3: Compilation ===")
@@ -73,7 +133,6 @@ def run_conversion(
 
     finally:
         if cleanup:
-            # Keep workdir if keep_md is set
             if config.keep_md is None:
                 import shutil
                 shutil.rmtree(workdir, ignore_errors=True)
@@ -122,6 +181,7 @@ def run_batch(
             meta_overrides=dict(config_template.meta_overrides),
             keep_md=config_template.keep_md,
             workdir=config_template.workdir,
+            resume=config_template.resume,
         )
         try:
             result = run_conversion(config, extractor=extractor)

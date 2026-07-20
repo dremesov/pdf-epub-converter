@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 
 from pdf_epub_converter.extract.marker_extractor import ExtractionResult
@@ -10,7 +11,6 @@ from pdf_epub_converter.normalize.cross_refs import (
     process_citations,
     process_figure_table_refs,
     process_urls,
-    render_toc_markdown,
     tag_bibliography_entries,
 )
 from pdf_epub_converter.normalize.footnotes import convert_footnotes
@@ -20,6 +20,31 @@ from pdf_epub_converter.normalize.renderer import write_chapter_files
 from pdf_epub_converter.normalize.splitter import split_into_chapters
 
 logger = logging.getLogger(__name__)
+
+_SELF_CLOSING_TAGS = frozenset({
+    "br", "hr", "img", "input", "meta", "link", "area",
+    "base", "col", "embed", "source", "track", "wbr",
+})
+
+_OPEN_TAG_RE = re.compile(
+    r"<(" + "|".join(_SELF_CLOSING_TAGS) + r")(\s[^>]*?)?(/?)(\s*/?\s*)>",
+    re.IGNORECASE,
+)
+
+
+def _normalize_html_tags(markdown: str) -> str:
+    """Ensure self-closing HTML tags use XHTML-compatible syntax (<br />).
+
+    Marker-pdf may output raw HTML with bare <br> or <br > inside tables.
+    Pandoc converts markdown to XHTML (EPUB) and passes raw HTML through
+    verbatim, producing invalid XHTML.
+    """
+    def _fix(m: re.Match) -> str:
+        tag = m.group(1).lower()
+        attrs = m.group(2) or ""
+        return f"<{tag}{attrs} />"
+
+    return _OPEN_TAG_RE.sub(_fix, markdown)
 
 
 def normalize(
@@ -39,6 +64,16 @@ def normalize(
     # 1. Save images and rewrite paths
     path_map = save_images(extraction.images, workdir)
     markdown = rewrite_image_paths(markdown, path_map)
+
+    # Normalize HTML self-closing tags for XHTML compliance (EPUB)
+    markdown = _normalize_html_tags(markdown)
+
+    # Resolve cover-image to actual saved path (after collision-aware save_images)
+    if extraction.book_metadata.cover_image and path_map:
+        orig_name = Path(extraction.book_metadata.cover_image).name
+        actual_path = path_map.get(orig_name)
+        if actual_path:
+            extraction.book_metadata.cover_image = actual_path
 
     # 2. Process cross-references (before splitting so refs span the whole doc)
     markdown = process_urls(markdown)
@@ -75,12 +110,6 @@ def normalize(
     # 7. Write chapter files
     chapters_dir = workdir / "chapters"
     metadata_yaml = extraction.book_metadata.as_yaml()
-
-    # Prepend TOC to first chapter if we have one
-    if toc:
-        toc_md = render_toc_markdown(toc, max_level=3)
-        if chapters:
-            chapters[0].rendered_content = toc_md + "\n\n" + chapters[0].rendered_content
 
     chapter_paths = write_chapter_files(chapters, chapters_dir, metadata_yaml)
 

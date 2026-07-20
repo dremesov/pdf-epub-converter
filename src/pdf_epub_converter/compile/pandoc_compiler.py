@@ -35,6 +35,7 @@ def compile_epub(
     output_path: Path,
     config: ConversionConfig,
 ) -> Path:
+    output_path = output_path.resolve()
     """Run pandoc to produce an EPUB from markdown chapters.
 
     Args:
@@ -60,7 +61,8 @@ def compile_epub(
 
     # EPUB options
     cmd.extend(["--toc", f"--toc-depth={config.toc_depth}"])
-    cmd.append("--split-level=1 --webtex")
+    cmd.append("--split-level=1")
+    cmd.append("--webtex")
 
     # CSS
     css_path = config.css_path

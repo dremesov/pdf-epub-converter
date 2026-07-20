@@ -110,6 +110,25 @@ class MarkerExtractor:
 
         book_metadata = self._extract_metadata(meta, config, pdf_path)
 
+        # Try to enrich metadata via ISBN lookup if author/title still missing
+        book_metadata = self._enrich_via_isbn(book_metadata, text)
+
+        if book_metadata.cover_image is None and images:
+            # Render full first PDF page as cover instead of using the
+            # extracted figure (which may only cover part of the page).
+            cover_bytes = self._render_page_as_image(pdf_path, page_num=0)
+            if cover_bytes:
+                cover_name = "_cover_page.jpeg"
+                images[cover_name] = cover_bytes
+                book_metadata.cover_image = f"images/{cover_name}"
+                logger.info("Rendered full first PDF page as cover")
+            else:
+                sorted_filenames = sorted(images.keys())
+                if sorted_filenames:
+                    first_img = sorted_filenames[0]
+                    clean_name = Path(first_img).name
+                    book_metadata.cover_image = f"images/{clean_name}"
+
         logger.info(
             "Extraction complete: %d chars, %d images, %d TOC entries",
             len(text),
@@ -130,16 +149,20 @@ class MarkerExtractor:
         config: ConversionConfig,
         pdf_path: Path,
     ) -> BookMetadata:
-        """Build BookMetadata from marker metadata + config overrides."""
-        title = pdf_path.stem.replace("_", " ").title()
-        toc = meta.get("table_of_contents", [])
-        if toc:
-            first_title = toc[0].get("title", "").strip()
-            if first_title:
-                title = first_title
+        """Build BookMetadata from marker metadata + config overrides.
 
-        author = "Unknown"
-        language = "en"
+        Priority: CLI override > PDF info dict > TOC > filename fallback.
+        """
+        title = meta.get("title", "")
+        if not title:
+            toc = meta.get("table_of_contents", [])
+            if toc:
+                title = toc[0].get("title", "").strip()
+        if not title:
+            title = pdf_path.stem.replace("_", " ").title()
+
+        author = meta.get("author", "Unknown") or "Unknown"
+        language = meta.get("language", "en") or "en"
 
         overrides = config.meta_overrides
         title = overrides.get("title", title)
@@ -156,6 +179,39 @@ class MarkerExtractor:
             description=overrides.get("description"),
             cover_image=overrides.get("cover-image"),
         )
+
+    def _render_page_as_image(
+        self, pdf_path: Path, page_num: int = 0, scale: float = 2.0
+    ) -> bytes | None:
+        """Render a PDF page as a JPEG image using pypdfium2.
+
+        Returns JPEG bytes, or None if rendering fails.
+        """
+        try:
+            import pypdfium2 as pdfium
+
+            pdf = pdfium.PdfDocument(str(pdf_path))
+            page = pdf[page_num]
+            bitmap = page.render(scale=scale)
+            pil_image = bitmap.to_pil()
+
+            buf = io.BytesIO()
+            pil_image.save(buf, format="JPEG", quality=95)
+            return buf.getvalue()
+        except ImportError:
+            logger.warning("pypdfium2 not available, cannot render cover page")
+            return None
+        except Exception as e:
+            logger.warning("Failed to render PDF page %d as cover: %s", page_num, e)
+            return None
+
+    def _enrich_via_isbn(
+        self, metadata: BookMetadata, markdown: str
+    ) -> BookMetadata:
+        """Try to enrich metadata by extracting ISBN and looking up OpenLibrary."""
+        from pdf_epub_converter.extract.isbn_metadata import enrich_metadata
+
+        return enrich_metadata(metadata, markdown)
 
     def download_models(self) -> None:
         """Pre-download marker model weights."""
