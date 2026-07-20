@@ -60,7 +60,7 @@ def compile_epub(
 
     # EPUB options
     cmd.extend(["--toc", f"--toc-depth={config.toc_depth}"])
-    cmd.append("--epub-chapter-level=1")
+    cmd.append("--split-level=1 --webtex")
 
     # CSS
     css_path = config.css_path
