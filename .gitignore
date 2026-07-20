@@ -1,0 +1,45 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Distribution / packaging
+build/
+dist/
+tmp/
+*.egg-info/
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Test artifacts
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Model weights (downloaded at runtime)
+models/
+*.pt
+*.safetensors
+
+# Conversion output (keep dirs, ignore contents)
+output/
+workdir/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Large test fixtures (tracked via git-lfs or manually)
+tests/fixtures/*.pdf
+!tests/fixtures/.gitkeep
